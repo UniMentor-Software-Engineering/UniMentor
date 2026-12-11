@@ -1,9 +1,11 @@
 
 const appointmentRepository = require('../repositories/appointmentRepository');
+const availabilityRepository = require('../repositories/availabilityRepository');
 const AppError = require('../utils/AppError');
 const { isUuid } = require('../utils/validators');
 const tutorRepository = require('../repositories/tutorRepository');
 const notifications = require('../notifications');
+const { RATING_MIN, RATING_MAX, SESSION_MS, MS_PER_HOUR } = require('../config/businessRules');
 
 // Sends an email about one appointment after the COMMIT, in the background (section 4.3.3):
 // the response does not wait for the provider, and a failure is only logged.
@@ -11,62 +13,68 @@ function notifyAbout(label, appointmentId, send) {
   return notifications.notifyInBackground(label, async () => {
     const rows = await appointmentRepository.findAppointmentDetails([appointmentId]);
     const details = rows && rows[0];
-    if (details) await send(details);
+    if (details) {
+      await send(details);
+    }
   });
 }
 
 // CU-08 step 2: session types the student can choose (migration 003)
 const SESSION_TYPES = ['QUICK_CHECK', 'STANDARD', 'DEEP_DIVE'];
+const DEFAULT_SESSION_TYPE = 'STANDARD';
+const MAX_INQUIRY_LENGTH = 1000;
+const MAX_REASON_LENGTH = 500; // appointments.cancellation_reason is VARCHAR(500)
 
-// Create a new appointment for a student
-async function createBooking(studentId, slotId, studentInquiry = null, sessionType = 'STANDARD') {
-
-  // Validate the student and slot IDs
-  if (!isUuid(studentId) || !isUuid(slotId)) {
-    throw new AppError(400, 'Invalid student or slot ID', 'INVALID_ID');
+// Optional free text (inquiry, cancellation reason, feedback): trimmed, and an empty text is
+// stored as NULL. Throws a 400 with `code` when it is not text or is longer than `max`.
+function optionalText(value, { max, code, notText, tooLong = notText }) {
+  if (value === undefined || value === null) {
+    return null;
   }
-
-  // An empty inquiry is stored as NULL
-  if (typeof studentInquiry === 'string') {
-    studentInquiry = studentInquiry.trim() || null;
+  if (typeof value !== 'string') {
+    throw new AppError(400, notText, code);
   }
-
-  // Validate the student inquiry
-  if (
-    studentInquiry !== null && studentInquiry !== undefined &&
-    (typeof studentInquiry !== 'string' || studentInquiry.length > 1000)
-  ) {
-    throw new AppError(400, 'Invalid student inquiry', 'INVALID_INQUIRY');
+  const clean = value.trim();
+  if (clean.length > max) {
+    throw new AppError(400, tooLong, code);
   }
+  return clean || null;
+}
 
-  // Validate the session type
-  if (sessionType === undefined || sessionType === null) {
-    sessionType = 'STANDARD';
-  }
-  if (!SESSION_TYPES.includes(sessionType)) {
+// CU-08 step 2: a missing session type means a standard session.
+function normalizeSessionType(sessionType) {
+  const type = sessionType ?? DEFAULT_SESSION_TYPE;
+  if (!SESSION_TYPES.includes(type)) {
     throw new AppError(400, 'Invalid session type', 'INVALID_SESSION_TYPE');
   }
+  return type;
+}
 
-  // Check whether the slot exists
-  const slot = await appointmentRepository.findSlotById(slotId);
-
+// CU-08 precondition 2: fails fast, before opening the transaction, when the slot is gone
+// or taken. The repository checks it again under lock (A1).
+async function requireAvailableSlot(slotId) {
+  const slot = await availabilityRepository.findSlotById(slotId);
   if (!slot) {
     throw new AppError(404, 'Slot not found', 'SLOT_NOT_FOUND');
   }
-
-  // Check whether the slot is available
   if (slot.status !== 'AVAILABLE') {
     throw new AppError(409, 'This time slot has just been reserved by another student.', 'SLOT_UNAVAILABLE');
   }
+}
 
-  // Create the booking through the repository
-  // (it re-checks the slot, the 2-hour notice and the 3-booking quota under lock)
-  const appointment = await appointmentRepository.createBooking(
-    slotId,
-    studentId,
-    studentInquiry || null,
-    sessionType
-  );
+// CU-08: Create a new appointment for a student
+async function createBooking(studentId, slotId, studentInquiry = null, sessionType = DEFAULT_SESSION_TYPE) {
+  if (!isUuid(studentId) || !isUuid(slotId)) {
+    throw new AppError(400, 'Invalid student or slot ID', 'INVALID_ID');
+  }
+  const inquiry = optionalText(studentInquiry, {
+    max: MAX_INQUIRY_LENGTH, code: 'INVALID_INQUIRY', notText: 'Invalid student inquiry',
+  });
+  const type = normalizeSessionType(sessionType);
+  await requireAvailableSlot(slotId);
+
+  // The repository re-checks the slot, the 2-hour notice and the 3-booking quota under lock.
+  const appointment = await appointmentRepository.createBooking(slotId, studentId, inquiry, type);
 
   // CU-08 step 8: confirmation emails with the meeting link, after the COMMIT
   notifyAbout('booking confirmation', appointment.id,
@@ -89,21 +97,20 @@ async function cancelAppointment(userId, appointmentId, reason = null) {
     throw new AppError(400, 'Invalid user ID', 'INVALID_ID');
   }
 
-  // CU-09 step 3: optional cancellation reason (VARCHAR(500), migration 005)
-  if (reason !== null && reason !== undefined && typeof reason !== 'string') {
-    throw new AppError(400, 'Invalid cancellation reason', 'INVALID_REASON');
-  }
-  const cleanReason = typeof reason === 'string' ? reason.trim() : '';
-  if (cleanReason.length > 500) {
-    throw new AppError(400, 'The cancellation reason must be 500 characters or fewer', 'INVALID_REASON');
-  }
+  // CU-09 step 3: optional cancellation reason (migration 005)
+  const cleanReason = optionalText(reason, {
+    max: MAX_REASON_LENGTH,
+    code: 'INVALID_REASON',
+    notText: 'Invalid cancellation reason',
+    tooLong: `The cancellation reason must be ${MAX_REASON_LENGTH} characters or fewer`,
+  });
 
   // Delegate the cancellation to the repository
   // The repository checks authorization, status and cancellation timing
   const appointment = await appointmentRepository.cancelAppointment(
     appointmentId,
     userId,
-    cleanReason || null
+    cleanReason
   );
 
   // CU-09 step 6: cancellation notices to both users, after the COMMIT
@@ -166,22 +173,22 @@ async function submitReview(studentId, appointmentId, rating, feedback) {
   if (!isUuid(studentId) || !isUuid(appointmentId)) {
     throw new AppError(400, 'Invalid appointment ID', 'INVALID_ID');
   }
-  if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
-    throw new AppError(400, 'The rating must be a whole number from 1 to 5', 'INVALID_RATING');
+  if (!Number.isInteger(rating) || rating < RATING_MIN || rating > RATING_MAX) {
+    throw new AppError(400, `The rating must be a whole number from ${RATING_MIN} to ${RATING_MAX}`, 'INVALID_RATING');
   }
-  if (feedback !== undefined && feedback !== null && typeof feedback !== 'string') {
-    throw new AppError(400, 'Feedback must be text', 'INVALID_FEEDBACK');
-  }
-  const clean = typeof feedback === 'string' ? feedback.trim() : '';
-  if (clean.length > MAX_FEEDBACK) {
-    throw new AppError(400, `Feedback must be ${MAX_FEEDBACK} characters or fewer`, 'INVALID_FEEDBACK');
-  }
-  return await appointmentRepository.submitStudentReview(appointmentId, studentId, rating, clean || null);
+  const clean = optionalText(feedback, {
+    max: MAX_FEEDBACK,
+    code: 'INVALID_FEEDBACK',
+    notText: 'Feedback must be text',
+    tooLong: `Feedback must be ${MAX_FEEDBACK} characters or fewer`,
+  });
+  return await appointmentRepository.submitStudentReview(appointmentId, studentId, rating, clean);
 }
 
 
  // CU-04 / CU-05: a tutor's own slots for the availability calendar (max. 31 days per request)
-const MAX_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
+const MAX_RANGE_DAYS = 31;
+const MAX_RANGE_MS = MAX_RANGE_DAYS * 24 * MS_PER_HOUR;
 
 async function listMySlots(tutorId, from, to) {
   if (!isUuid(tutorId)) {
@@ -194,9 +201,9 @@ async function listMySlots(tutorId, from, to) {
     Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) ||
     start >= end || end.getTime() - start.getTime() > MAX_RANGE_MS
   ) {
-    throw new AppError(400, 'from and to must be valid dates, at most 31 days apart', 'INVALID_INTERVAL');
+    throw new AppError(400, `from and to must be valid dates, at most ${MAX_RANGE_DAYS} days apart`, 'INVALID_INTERVAL');
   }
-  return await appointmentRepository.findSlotsByTutorInRange(
+  return await availabilityRepository.findSlotsByTutorInRange(
     tutorId,
     start.toISOString(),
     end.toISOString()
@@ -220,7 +227,7 @@ function splitIntoHourlySlots(startTime, endTime) {
 
   // Ensure the interval contains complete 60-minute blocks
   const duration = end.getTime() - start.getTime();
-  const oneHour = 60 * 60 * 1000;
+  const oneHour = SESSION_MS; // BR-CONF-03
 
   if (duration % oneHour !== 0) {
     throw new AppError(
@@ -253,7 +260,7 @@ async function publishAvailability(tutorId, startTime, endTime) {
   }
 
   // Check whether the tutor has an active profile and linked subjects
-  const canPublish = await appointmentRepository.canTutorPublishSlots(tutorId);
+  const canPublish = await availabilityRepository.canTutorPublishSlots(tutorId);
 
   if (!canPublish) {
     throw new AppError(
@@ -267,7 +274,7 @@ async function publishAvailability(tutorId, startTime, endTime) {
   const slots = splitIntoHourlySlots(startTime, endTime);
 
   // Publish valid slots and skip overlapping or past slots
-  return await appointmentRepository.publishAvailabilitySlots(
+  return await availabilityRepository.publishAvailabilitySlots(
     tutorId,
     slots
   );
@@ -288,7 +295,7 @@ async function blockAvailabilitySlot(tutorId, slotId) {
   }
 
   // Block the slot through the repository
-  return await appointmentRepository.blockAvailabilitySlot(
+  return await availabilityRepository.blockAvailabilitySlot(
     slotId,
     tutorId
   );
@@ -311,7 +318,7 @@ async function getTutorAvailability(tutorId) {
   }
 
   // Retrieve available slots with more than 2 hours advance notice
-  return await appointmentRepository.findAvailableSlotsByTutor(tutorId);
+  return await availabilityRepository.findAvailableSlotsByTutor(tutorId);
 }
 
 module.exports = {

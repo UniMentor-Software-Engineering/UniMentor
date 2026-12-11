@@ -105,3 +105,48 @@ jobs:
         run: npm run test:db
         env:
           TEST_DATABASE_URL: postgres://unimentor:unimentor@localhost:5432/unimentor_test
+
+  # Phase 3 system tests: a real Chrome drives the frontend pages against the API and a
+  # real PostgreSQL (register, sign in, search, book, cancel, sign out).
+  system:
+    name: System tests in Chrome
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: unimentor
+          POSTGRES_PASSWORD: unimentor
+          POSTGRES_DB: unimentor_system
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U unimentor"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      # GitHub's Ubuntu runners include Google Chrome; puppeteer-core uses it as it is.
+      - name: Student journey in the browser
+        run: npm run test:system
+        env:
+          TEST_DATABASE_URL: postgres://unimentor:unimentor@localhost:5432/unimentor_system
+          CHROME_PATH: /usr/bin/google-chrome

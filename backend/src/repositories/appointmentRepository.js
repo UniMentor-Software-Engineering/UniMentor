@@ -1,126 +1,101 @@
 
 const db = require('../config/db');
 const AppError = require('../utils/AppError');
+const {
+  BOOKING_NOTICE_HOURS,
+  BOOKING_NOTICE_SQL,
+  LATE_CANCELLATION_SQL,
+  MAX_ACTIVE_APPOINTMENTS,
+  REMINDER_WINDOW_SQL,
+} = require('../config/businessRules');
 
-// Find an availability slot by its ID
-async function findSlotById(slotId) {
-  const query = `
-    SELECT
-      id,
-      tutor_id,
-      time_range,
-      status
-    FROM availability_slots
-    WHERE id = $1
-  `;
 
-  const { rows } = await db.query(query, [slotId]);
-
-  return rows[0] || null;
-}
-
- // CU-08: Create a booking using a database transaction
-// BR-CONF-04: a student may hold at most 3 active appointments.
-const MAX_ACTIVE_APPOINTMENTS = 3;
-
+ // CU-08: Create a booking in one transaction. Each step below is one query; the order matters:
+// locks first (student, then slot), then the checks, then the writes.
 async function createBooking(slotId, studentId, studentInquiry = null, sessionType = 'STANDARD') {
   return await db.withTransaction(async (client) => {
-
-    // Lock the student row first, so two parallel bookings of the same student
-    // are serialized and cannot both pass the quota check (BR-CONF-04)
-    await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [studentId]);
-
-    // Lock the selected slot to prevent concurrent bookings
-    const { rows } = await client.query(`
-      SELECT
-        id, tutor_id, time_range, status,
-        lower(time_range) > CURRENT_TIMESTAMP + INTERVAL '2 hours' AS can_book
-      FROM availability_slots
-      WHERE id = $1
-      FOR UPDATE
-    `, [slotId]);
-
-    const slot = rows[0];
-
-    // Check whether the slot exists and is available
-    if (!slot) {
-      throw new AppError(404, 'Slot not found', 'SLOT_NOT_FOUND');
-    }
-
-    // CU-08 A1: another student reserved it first
-    if (slot.status !== 'AVAILABLE') {
-      throw new AppError(
-        409,
-        'This time slot has just been reserved by another student.',
-        'SLOT_UNAVAILABLE'
-      );
-    }
-
-    // CU-08 A3 / BR-CONF-01: minimum 2-hour advance notice
-    if (!slot.can_book) {
-      throw new AppError(
-        409,
-        'Reservations require at least 2 hours advance notice.',
-        'BOOKING_TOO_LATE'
-      );
-    }
-
-    // CU-08 A2 / BR-CONF-04: at most 3 active (upcoming, confirmed) appointments
-    const { rows: quota } = await client.query(`
-      SELECT COUNT(*)::int AS active
-      FROM appointments
-      WHERE student_id = $1
-        AND status = 'CONFIRMED'
-        AND upper(time_range) > CURRENT_TIMESTAMP
-    `, [studentId]);
-
-    if (quota[0].active >= MAX_ACTIVE_APPOINTMENTS) {
-      throw new AppError(
-        400,
-        'You have reached the maximum limit of 3 active appointments.',
-        'BOOKING_LIMIT_REACHED'
-      );
-    }
-
-    // Create the appointment. The exclusion constraint no_student_appointment_overlap
-    // rejects a second session of the same student at the same time (BR-CONF-05).
-    let result;
-    try {
-      result = await client.query(`
-        INSERT INTO appointments (
-          slot_id, tutor_id, student_id,
-          time_range, student_inquiry, session_type
-        )
-        VALUES ($1, $2, $3, $4, $5, $6)
-        RETURNING *
-      `, [
-        slot.id,
-        slot.tutor_id,
-        studentId,
-        slot.time_range,
-        studentInquiry,
-        sessionType
-      ]);
-    } catch (error) {
-      if (error.code === '23P01') {
-        throw new AppError(
-          409,
-          'You already have another session booked at this time.',
-          'STUDENT_OVERLAP'
-        );
-      }
-      throw error;
-    }
-
-    // Mark the slot as booked
-    await client.query(`
-      UPDATE availability_slots
-      SET status = 'BOOKED'
-      WHERE id = $1
-    `, [slotId]);
-
-    return result.rows[0];
+    await lockStudent(client, studentId);
+    const slot = await lockBookableSlot(client, slotId);
+    await requireBookingQuota(client, studentId);
+    const appointment = await insertAppointment(client, slot, { studentId, studentInquiry, sessionType });
+    await setSlotStatus(client, slot.id, 'BOOKED');
+    return appointment;
   });
+}
+
+// Locks the student row, so two parallel bookings of the same student are serialized and
+// cannot both pass the quota check (BR-CONF-04).
+async function lockStudent(client, studentId) {
+  await client.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [studentId]);
+}
+
+// Locks the slot (NFR-03) and checks that it can still be booked: it exists, nobody took it
+// first (CU-08 A1) and it starts at least 2 hours from now (CU-08 A3, BR-CONF-01).
+async function lockBookableSlot(client, slotId) {
+  const { rows } = await client.query(`
+    SELECT
+      id, tutor_id, time_range, status,
+      lower(time_range) > CURRENT_TIMESTAMP + ${BOOKING_NOTICE_SQL} AS can_book
+    FROM availability_slots
+    WHERE id = $1
+    FOR UPDATE
+  `, [slotId]);
+  const slot = rows[0];
+
+  if (!slot) {
+    throw new AppError(404, 'Slot not found', 'SLOT_NOT_FOUND');
+  }
+  if (slot.status !== 'AVAILABLE') {
+    throw new AppError(409, 'This time slot has just been reserved by another student.', 'SLOT_UNAVAILABLE');
+  }
+  if (!slot.can_book) {
+    throw new AppError(409, `Reservations require at least ${BOOKING_NOTICE_HOURS} hours advance notice.`, 'BOOKING_TOO_LATE');
+  }
+  return slot;
+}
+
+// CU-08 A2 / BR-CONF-04: at most 3 active (upcoming, confirmed) appointments per student.
+async function requireBookingQuota(client, studentId) {
+  const { rows } = await client.query(`
+    SELECT COUNT(*)::int AS active
+    FROM appointments
+    WHERE student_id = $1
+      AND status = 'CONFIRMED'
+      AND upper(time_range) > CURRENT_TIMESTAMP
+  `, [studentId]);
+
+  if (rows[0].active >= MAX_ACTIVE_APPOINTMENTS) {
+    throw new AppError(
+      400,
+      `You have reached the maximum limit of ${MAX_ACTIVE_APPOINTMENTS} active appointments.`,
+      'BOOKING_LIMIT_REACHED'
+    );
+  }
+}
+
+// Inserts the appointment. The exclusion constraint no_student_appointment_overlap rejects a
+// second session of the same student at the same time (BR-CONF-05, SQLSTATE 23P01).
+async function insertAppointment(client, slot, { studentId, studentInquiry, sessionType }) {
+  try {
+    const { rows } = await client.query(`
+      INSERT INTO appointments (
+        slot_id, tutor_id, student_id,
+        time_range, student_inquiry, session_type
+      )
+      VALUES ($1, $2, $3, $4, $5, $6)
+      RETURNING *
+    `, [slot.id, slot.tutor_id, studentId, slot.time_range, studentInquiry, sessionType]);
+    return rows[0];
+  } catch (error) {
+    if (error.code === '23P01') {
+      throw new AppError(409, 'You already have another session booked at this time.', 'STUDENT_OVERLAP');
+    }
+    throw error;
+  }
+}
+
+async function setSlotStatus(client, slotId, status) {
+  await client.query('UPDATE availability_slots SET status = $2 WHERE id = $1', [slotId, status]);
 }
 
 
@@ -142,248 +117,72 @@ async function findAppointmentById(appointmentId) {
 }
 
 
- // Cancel an appointment within a database transaction
+ // CU-09: Cancel an appointment in one transaction.
 async function cancelAppointment(appointmentId, userId, reason = null) {
   return await db.withTransaction(async (client) => {
+    const appointment = await lockCancellableAppointment(client, appointmentId, userId);
+    const cancelled = await markCancelled(client, appointment, { userId, reason });
 
-    // Lock the appointment to prevent concurrent modifications
-    
-    const { rows } = await client.query(`
-      SELECT
-      id,
-      slot_id,
-      tutor_id,
-      student_id,
-      time_range,
-      lower(time_range) AS starts_at,
-      status
-      FROM appointments
-      WHERE id = $1
-      FOR UPDATE
-      `, [appointmentId]);
-
-
-    const appointment = rows[0];
-
-    // Check whether the appointment exists
-    if (!appointment) {
-      throw new AppError(404, 'Appointment not found', 'APPOINTMENT_NOT_FOUND');
+    if (appointment.is_late) {
+      await recordLateCancellation(client, userId);
     }
-
-    // Verify that the user is a participant
-    if (appointment.student_id !== userId && appointment.tutor_id !== userId) {
-      throw new AppError(403, 'Not authorized to cancel this appointment', 'FORBIDDEN');
-    }
-
-    // Only confirmed appointments can be cancelled
-    if (appointment.status !== 'CONFIRMED') {
-      throw new AppError(409, 'Appointment cannot be cancelled', 'INVALID_STATUS');
-    }
-
-    // A session that has already started can no longer be cancelled
-    if (new Date(appointment.starts_at).getTime() <= Date.now()) {
-      throw new AppError(409, 'This session has already started and cannot be cancelled', 'SESSION_STARTED');
-    }
-
-    
-    // Calculate the time remaining before the session
-    const startsAt = new Date(appointment.starts_at);
-    const hoursUntilStart = (startsAt.getTime() - Date.now()) / (1000 * 60 * 60);
-
-    // A cancellation is late when less than 4 hours remain
-    const isLate = hoursUntilStart < 4;
-
-    // Update the appointment status
-    const result = await client.query(`
-      UPDATE appointments
-      SET status = 'CANCELLED',
-          is_late_cancellation = $2,
-          cancelled_by = $3,
-          cancelled_at = CURRENT_TIMESTAMP,
-          cancellation_reason = $4
-      WHERE id = $1
-      RETURNING *
-    `, [appointmentId, isLate, userId, reason]);
-
-    if (isLate) {
-      // Record the late cancellation on the user's profile
-      await client.query(`
-        UPDATE users
-        SET late_cancellation_count = late_cancellation_count + 1
-        WHERE id = $1
-      `, [userId]);
-
-      // Keep the slot closed for late cancellations
-      await client.query(`
-        UPDATE availability_slots
-        SET status = 'UNAVAILABLE'
-        WHERE id = $1
-      `, [appointment.slot_id]);
-    } else {
-      // Make the slot available again
-      await client.query(`
-        UPDATE availability_slots
-        SET status = 'AVAILABLE'
-        WHERE id = $1
-      `, [appointment.slot_id]);
-    }
-
-    return result.rows[0];
+    // CU-09 A1: a late cancellation keeps the slot closed, to avoid sudden scheduling gaps;
+    // otherwise the slot can be booked again.
+    await setSlotStatus(client, appointment.slot_id, appointment.is_late ? 'UNAVAILABLE' : 'AVAILABLE');
+    return cancelled;
   });
 }
 
-
- // CU-04: Check whether a tutor can publish availability slots
-async function canTutorPublishSlots(tutorId) {
-  const { rows } = await db.query(`
-    SELECT EXISTS (
-      SELECT 1
-      FROM users u
-      JOIN tutor_profiles tp ON tp.user_id = u.id
-      WHERE u.id = $1
-        AND u.role = 'TUTOR'
-        AND u.status = 'ACTIVE'
-        AND EXISTS (
-          SELECT 1
-          FROM tutor_subjects ts
-          WHERE ts.tutor_id = u.id
-        )
-    ) AS can_publish
-  `, [tutorId]);
-
-  return rows[0].can_publish;
-}
-
-
- // CU-04: Publish valid availability slots for a tutor
-async function publishAvailabilitySlots(tutorId, slots) {
-  const published = [];
-  const skipped = [];
-
-  for (const slot of slots) {
-    // Reject slots that start in the past
-    if (new Date(slot.startTime).getTime() <= Date.now()) {
-      skipped.push({
-        ...slot,
-        reason: 'PAST_SLOT'
-      });
-      continue;
-    }
-
-    try {
-      // Insert the slot if it does not overlap existing availability
-      const { rows } = await db.query(`
-        INSERT INTO availability_slots (
-          tutor_id,
-          time_range,
-          status
-        )
-        VALUES (
-          $1,
-          tstzrange($2::timestamptz, $3::timestamptz, '[)'),
-          'AVAILABLE'
-        )
-        RETURNING id, tutor_id, time_range, status
-      `, [
-        tutorId,
-        slot.startTime,
-        slot.endTime
-      ]);
-
-      published.push(rows[0]);
-
-    } catch (error) {
-      // PostgreSQL exclusion violation: overlapping availability
-      if (error.code === '23P01') {
-        skipped.push({
-          ...slot,
-          reason: 'OVERLAPPING_SLOT'
-        });
-      } else {
-        throw error;
-      }
-    }
-  }
-
-  return {
-    published,
-    skipped
-  };
-}
-
-
- // CU-05: Block an available slot owned by the authenticated tutor
-async function blockAvailabilitySlot(slotId, tutorId) {
-  return await db.withTransaction(async (client) => {
-
-    // Lock the slot to prevent concurrent booking or modification
-    const { rows } = await client.query(`
-      SELECT id, tutor_id, status
-      FROM availability_slots
-      WHERE id = $1
-      FOR UPDATE
-    `, [slotId]);
-
-    const slot = rows[0];
-
-    // Check whether the slot exists
-    if (!slot) {
-      throw new AppError(404, 'Slot not found', 'SLOT_NOT_FOUND');
-    }
-
-    // Verify that the slot belongs to the tutor
-    if (slot.tutor_id !== tutorId) {
-      throw new AppError(403, 'You do not own this slot', 'FORBIDDEN');
-    }
-
-    // Prevent removing an already booked slot
-    if (slot.status === 'BOOKED') {
-      throw new AppError(
-        409,
-        'This slot has just been booked. Please cancel it from your appointments dashboard.',
-        'SLOT_ALREADY_BOOKED'
-      );
-    }
-
-    // Only available slots can be blocked
-    if (slot.status !== 'AVAILABLE') {
-      throw new AppError(
-        409,
-        'Slot is not available for removal',
-        'INVALID_SLOT_STATUS'
-      );
-    }
-
-    // Mark the slot as unavailable
-    const result = await client.query(`
-      UPDATE availability_slots
-      SET status = 'UNAVAILABLE'
-      WHERE id = $1
-      RETURNING id, tutor_id, status
-    `, [slotId]);
-
-    return result.rows[0];
-  });
-}
-
-
- // CU-07: Find a tutor's available slots with at least 2 hours advance notice
-async function findAvailableSlotsByTutor(tutorId) {
-  const { rows } = await db.query(`
+// Locks the appointment against concurrent changes and checks that this user may cancel it
+// now. The times are compared in the database, with the same clock as the booking checks.
+async function lockCancellableAppointment(client, appointmentId, userId) {
+  const { rows } = await client.query(`
     SELECT
-      id,
-      tutor_id,
-      lower(time_range) AS start_time,
-      upper(time_range) AS end_time,
-      status
-    FROM availability_slots
-    WHERE tutor_id = $1
-      AND status = 'AVAILABLE'
-      AND lower(time_range) > CURRENT_TIMESTAMP + INTERVAL '2 hours'
-    ORDER BY lower(time_range) ASC
-  `, [tutorId]);
+      id, slot_id, tutor_id, student_id, time_range, status,
+      lower(time_range) <= CURRENT_TIMESTAMP AS has_started,
+      lower(time_range) < CURRENT_TIMESTAMP + ${LATE_CANCELLATION_SQL} AS is_late
+    FROM appointments
+    WHERE id = $1
+    FOR UPDATE
+  `, [appointmentId]);
+  const appointment = rows[0];
 
-  return rows;
+  if (!appointment) {
+    throw new AppError(404, 'Appointment not found', 'APPOINTMENT_NOT_FOUND');
+  }
+  if (appointment.student_id !== userId && appointment.tutor_id !== userId) {
+    throw new AppError(403, 'Not authorized to cancel this appointment', 'FORBIDDEN');
+  }
+  if (appointment.status !== 'CONFIRMED') {
+    throw new AppError(409, 'Appointment cannot be cancelled', 'INVALID_STATUS');
+  }
+  if (appointment.has_started) {
+    throw new AppError(409, 'This session has already started and cannot be cancelled', 'SESSION_STARTED');
+  }
+  return appointment;
+}
+
+// BR-CONF-02: is_late_cancellation is set when less than 4 hours remain.
+async function markCancelled(client, appointment, { userId, reason }) {
+  const { rows } = await client.query(`
+    UPDATE appointments
+    SET status = 'CANCELLED',
+        is_late_cancellation = $2,
+        cancelled_by = $3,
+        cancelled_at = CURRENT_TIMESTAMP,
+        cancellation_reason = $4
+    WHERE id = $1
+    RETURNING *
+  `, [appointment.id, appointment.is_late, userId, reason]);
+  return rows[0];
+}
+
+// BR-CONF-02: late cancellations are flagged on the profile of the user who cancelled.
+async function recordLateCancellation(client, userId) {
+  await client.query(
+    'UPDATE users SET late_cancellation_count = late_cancellation_count + 1 WHERE id = $1',
+    [userId]
+  );
 }
 
 
@@ -436,30 +235,6 @@ async function findAppointmentsForUser(userId, scope) {
 }
 
 
- // CU-04 / CU-05: a tutor's own slots in a time window, in every status,
-// for the availability management calendar.
-async function findSlotsByTutorInRange(tutorId, from, to) {
-  const { rows } = await db.query(`
-    SELECT
-      sl.id,
-      lower(sl.time_range) AS start_time,
-      upper(sl.time_range) AS end_time,
-      sl.status,
-      st.first_name AS student_first_name,
-      st.last_name AS student_last_name
-    FROM availability_slots sl
-    LEFT JOIN appointments a
-      ON a.slot_id = sl.id AND a.status <> 'CANCELLED'
-    LEFT JOIN users st ON st.id = a.student_id
-    WHERE sl.tutor_id = $1
-      AND sl.time_range && tstzrange($2::timestamptz, $3::timestamptz, '[)')
-    ORDER BY lower(sl.time_range) ASC
-  `, [tutorId, from, to]);
-
-  return rows;
-}
-
-
  // ---------- P5: notifications, reminders (CU-10), history (CU-11), notes and rating (CU-12) ----------
 
 const DETAILS_SELECT = `
@@ -484,7 +259,9 @@ const DETAILS_SELECT = `
 
 // Everything an email needs about some appointments: both participants and the meeting link.
 async function findAppointmentDetails(appointmentIds) {
-  if (!appointmentIds || appointmentIds.length === 0) return [];
+  if (!appointmentIds || appointmentIds.length === 0) {
+    return [];
+  }
   const { rows } = await db.query(`${DETAILS_SELECT} WHERE a.id = ANY($1::uuid[])`, [appointmentIds]);
   return rows;
 }
@@ -509,7 +286,7 @@ async function findPendingReminders(limit = 100) {
     WHERE a.status = 'CONFIRMED'
       AND NOT a.reminder_sent
       AND lower(a.time_range) > CURRENT_TIMESTAMP
-      AND lower(a.time_range) <= CURRENT_TIMESTAMP + INTERVAL '24 hours'
+      AND lower(a.time_range) <= CURRENT_TIMESTAMP + ${REMINDER_WINDOW_SQL}
     ORDER BY lower(a.time_range) ASC
     LIMIT $1
   `, [limit]);
@@ -593,16 +370,10 @@ async function submitStudentReview(appointmentId, studentId, rating, feedback) {
 
 
 module.exports = {
-  findSlotById,
   createBooking,
   findAppointmentById,
   cancelAppointment,
-  canTutorPublishSlots,
-  publishAvailabilitySlots,
-  blockAvailabilitySlot,
-  findAvailableSlotsByTutor,
   findAppointmentsForUser,
-  findSlotsByTutorInRange,
   MAX_ACTIVE_APPOINTMENTS,
   findAppointmentDetails,
   completeFinishedAppointments,

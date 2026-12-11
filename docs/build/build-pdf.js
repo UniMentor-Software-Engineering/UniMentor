@@ -4,6 +4,7 @@
 //   npm install
 //   npm run pdf -- ../phase2/04-implementation-details.md
 // Output: the same path with a .pdf extension.
+// Images are referenced relative to the Markdown file (for example img/figure.png).
 //
 // The Markdown file starts with a front matter block:
 //   ---
@@ -58,6 +59,24 @@ function escapeHtml(text = '') {
   return text.replace(/[&<>"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char]);
 }
 
+const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml' };
+
+// Chrome does not load file:// images into a page made with setContent, so images referenced
+// relative to the Markdown file are embedded as data URIs.
+function embedImages(html, baseDir) {
+  return html.replace(/<img([^>]*?) src="([^"]+)"/g, (tag, attributes, src) => {
+    if (/^(https?:|data:)/.test(src)) {
+      return tag;
+    }
+    const file = path.resolve(baseDir, src);
+    const type = IMAGE_TYPES[path.extname(file).toLowerCase()];
+    if (!type) {
+      throw new Error(`Unsupported image type: ${src}`);
+    }
+    return `<img${attributes} src="data:${type};base64,${fs.readFileSync(file).toString('base64')}"`;
+  });
+}
+
 async function build(inputPath) {
   const absoluteInput = path.resolve(inputPath);
   const outputPath = absoluteInput.replace(/\.md$/, '.pdf');
@@ -72,7 +91,7 @@ async function build(inputPath) {
   <h1 class="title">${escapeHtml(meta.title)}</h1>
   <p class="subtitle">${escapeHtml(meta.subtitle)}</p>
   <hr class="title-rule">
-  ${marked.parse(body)}
+  ${embedImages(marked.parse(body), path.dirname(absoluteInput))}
 </body></html>`;
 
   const footerStyle =

@@ -1,4 +1,5 @@
 const config = require('../config/env');
+const logger = require('../utils/logger');
 
 // Centralized error handler: the last middleware in the chain.
 // Any error thrown in a route, controller, service or repository ends up here.
@@ -14,7 +15,7 @@ function errorHandler(err, req, res, next) {
   const isServerError = status >= 500;
 
   if (isServerError) {
-    console.error(err);
+    logger.error(`${req.method} ${req.originalUrl} failed:`, err);
   }
 
   const body = {

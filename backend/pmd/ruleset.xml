@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<!--
+  PMD rules for the backend JavaScript (Phase 3, section 5.3). Every JavaScript rule PMD 7 ships,
+  except two that only produce false positives on this code base:
+  - AvoidTrailingComma protects Internet Explorer 8; trailing commas are valid in every engine
+    since ES5 (Node.js 22 included).
+  - GlobalVariable does not know CommonJS, const or template literals: it flagged
+    module.exports, this.x assignments and SQL text inside template strings (69 times, none of
+    them a real global), and it throws on appointmentRepository.js.
+  Run from backend/ with PMD 7 installed (https://pmd.github.io):
+    pmd check -d src -R pmd/ruleset.xml -f text
+  PMD's JavaScript parser (Rhino) does not understand async/await, so it reports a parse error
+  for files that use them and skips the rules there; ESLint covers those files (section 5.3.1).
+-->
+<ruleset name="UniMentor JavaScript"
+         xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 https://pmd.sourceforge.io/ruleset_2_0_0.xsd">
+  <description>UniMentor backend JavaScript rules</description>
+  <rule ref="category/ecmascript/bestpractices.xml">
+    <exclude name="GlobalVariable"/>
+  </rule>
+  <rule ref="category/ecmascript/codestyle.xml"/>
+  <rule ref="category/ecmascript/errorprone.xml">
+    <exclude name="AvoidTrailingComma"/>
+  </rule>
+  <rule ref="category/ecmascript/performance.xml"/>
+</ruleset>

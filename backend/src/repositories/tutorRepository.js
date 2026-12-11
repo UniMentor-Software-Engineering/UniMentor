@@ -1,6 +1,9 @@
 const db = require('../config/db');
+const { BOOKING_NOTICE_HOURS, BOOKING_NOTICE_SQL } = require('../config/businessRules');
 
-async function findTutors({ subjectId, search, limit = 10, offset = 0 } = {}) {
+// CU-06: the JOINs, WHERE conditions and bind parameters for the optional subject filter and
+// free-text search. Only placeholders ($1, $2...) go into the SQL text, never the values.
+function buildTutorFilters({ subjectId, search }) {
   const conditions = ["u.role = 'TUTOR'", "u.status = 'ACTIVE'"];
   const params = [];
   const joins = [
@@ -25,7 +28,11 @@ async function findTutors({ subjectId, search, limit = 10, offset = 0 } = {}) {
     const term = `unaccent(${searchParam})`;
     conditions.push(`(unaccent(u.first_name) ILIKE ${term} OR unaccent(u.last_name) ILIKE ${term} OR unaccent(tp.bio) ILIKE ${term} OR unaccent(s_search.name) ILIKE ${term} OR s_search.code ILIKE ${searchParam})`);
   }
+  return { joins, conditions, params };
+}
 
+async function findTutors({ subjectId, search, limit = 10, offset = 0 } = {}) {
+  const { joins, conditions, params } = buildTutorFilters({ subjectId, search });
   params.push(limit);
   const limitParam = `$${params.length}`;
   params.push(offset);
@@ -47,9 +54,9 @@ async function findTutors({ subjectId, search, limit = 10, offset = 0 } = {}) {
         FROM availability_slots av
         WHERE av.tutor_id = u.id 
           AND av.status = 'AVAILABLE'
-          -- Same rule as the calendar (CU-07, BR-CONF-01): slots within 2 hours cannot be booked,
+          -- Same rule as the calendar (CU-07, BR-CONF-01): slots within ${BOOKING_NOTICE_HOURS} hours cannot be booked,
           -- so they are not shown as the next free slot either.
-          AND lower(av.time_range) > CURRENT_TIMESTAMP + INTERVAL '2 hours'
+          AND lower(av.time_range) > CURRENT_TIMESTAMP + ${BOOKING_NOTICE_SQL}
         ORDER BY lower(av.time_range) ASC
         LIMIT 1
       ) AS next_available_slot

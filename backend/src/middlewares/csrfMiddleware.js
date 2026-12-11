@@ -15,7 +15,7 @@ function csrfProtection(req, res, next) {
   if (req.get('X-Requested-With') !== 'XMLHttpRequest') {
     throw new AppError(403, 'Missing CSRF protection header.', 'CSRF');
   }
-  next();
+  return next();
 }
 
 module.exports = csrfProtection;

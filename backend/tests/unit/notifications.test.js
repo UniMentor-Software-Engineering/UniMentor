@@ -21,7 +21,7 @@ const appointment = {
   tutor: { id: 't1', email: 'laura@myuax.com', first_name: 'Laura', last_name: 'García' },
 };
 
-const silentLogger = { log: jest.fn(), error: jest.fn() };
+const silentLogger = { info: jest.fn(), error: jest.fn() };
 
 afterEach(() => jest.clearAllMocks());
 

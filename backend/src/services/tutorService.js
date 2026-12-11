@@ -10,6 +10,7 @@ const ALLOWED_MEETING_HOSTS = [
 ];
 
 const MAX_MEETING_URL_LENGTH = 500; // tutor_profiles.meeting_url is VARCHAR(500)
+const MAX_BIO_LENGTH = 1000;
 
 function validateMeetingUrl(urlString) {
   if (urlString.length > MAX_MEETING_URL_LENGTH) {
@@ -50,24 +51,38 @@ async function getOwnProfile(userId) {
   return profile;
 }
 
-async function updateProfile(userId, { bio, meetingUrl, subjectIds } = {}) {
-  if (!subjectIds || !Array.isArray(subjectIds) || subjectIds.length === 0) {
+// CU-03 A1: at least one subject. Returns the IDs without repeats: non-UUID values would make
+// the ::uuid[] cast fail with a 500, and repeated IDs would break the primary key of tutor_subjects.
+function requireSubjectIds(subjectIds) {
+  if (!Array.isArray(subjectIds) || subjectIds.length === 0) {
     throw new AppError(400, 'At least one subject is required', 'SUBJECTS_REQUIRED');
   }
-  // Non-UUID values would make the ::uuid[] cast fail with a 500, and repeated IDs
-  // would break the primary key of tutor_subjects.
   if (!subjectIds.every(isUuid)) {
     throw new AppError(400, 'One or more selected subjects do not exist', 'SUBJECTS_REQUIRED');
   }
-  const uniqueSubjectIds = [...new Set(subjectIds)];
+  return [...new Set(subjectIds)];
+}
 
-  if (bio !== undefined && bio !== null && (typeof bio !== 'string' || bio.length > 1000)) {
-    throw new AppError(400, 'Bio must not exceed 1000 characters', 'INVALID_BIO');
+function requireValidBio(bio) {
+  if (bio === undefined || bio === null) {
+    return;
   }
+  if (typeof bio !== 'string' || bio.length > MAX_BIO_LENGTH) {
+    throw new AppError(400, `Bio must not exceed ${MAX_BIO_LENGTH} characters`, 'INVALID_BIO');
+  }
+}
 
+// CU-03 A2: the meeting link must be an HTTPS Google Meet, Zoom or Teams URL.
+function requireValidMeetingUrl(meetingUrl) {
   if (typeof meetingUrl !== 'string' || !validateMeetingUrl(meetingUrl)) {
     throw new AppError(400, 'A valid HTTPS meeting URL (Google Meet, Zoom, or Teams) is required', 'INVALID_MEETING_URL');
   }
+}
+
+async function updateProfile(userId, { bio, meetingUrl, subjectIds } = {}) {
+  const uniqueSubjectIds = requireSubjectIds(subjectIds);
+  requireValidBio(bio);
+  requireValidMeetingUrl(meetingUrl);
 
   const allExist = await tutorRepository.checkSubjectsExist(uniqueSubjectIds);
   if (!allExist) {

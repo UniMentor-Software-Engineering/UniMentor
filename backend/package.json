@@ -16,6 +16,7 @@
     "test": "jest",
     "test:coverage": "jest --coverage",
     "test:db": "jest --config jest.db.config.js --runInBand",
+    "test:system": "node --experimental-vm-modules node_modules/jest/bin/jest.js --config jest.system.config.js --runInBand",
     "test:load": "npx artillery@2 run tests/load/directory.yml",
     "db:migrate": "node src/database/migrate.js",
     "db:seed": "node src/database/seed.js",
@@ -45,6 +46,7 @@
     "globals": "^17.13.0",
     "jest": "^30.5.2",
     "nodemon": "^3.1.14",
+    "puppeteer-core": "^25.19.0",
     "supertest": "^7.3.1"
   },
   "jest": {
@@ -54,7 +56,8 @@
     ],
     "testPathIgnorePatterns": [
       "/node_modules/",
-      "<rootDir>/tests/db/"
+      "<rootDir>/tests/db/",
+      "<rootDir>/tests/system/"
     ],
     "collectCoverageFrom": [
       "src/**/*.js",
