@@ -70,4 +70,13 @@ module.exports = [
       'no-console': 'off',
     },
   },
+  {
+    // System tests: the callbacks of page.evaluate()/waitForFunction() run inside Chrome.
+    files: ['tests/system/**/*.js'],
+    languageOptions: {
+      globals: {
+        ...globals.browser,
+      },
+    },
+  },
 ];
