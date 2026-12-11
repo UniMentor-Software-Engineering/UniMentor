@@ -42,12 +42,14 @@ The administrator account is not published here: ask the team for it. Team membe
 | | `dotenv` 18 | Loads `backend/.env` in development |
 | | Built-in `fetch` | Brevo and SendGrid email APIs, without an SDK (ADR 6) |
 | **Database** | PostgreSQL 17 (ADR 2) with the `btree_gist` and `unaccent` extensions | `EXCLUDE` constraints against overlapping slots (BR-CONF-05) and accent-insensitive search (CU-06) |
-| **Quality** | ESLint 10 | Static analysis |
+| **Quality** | ESLint 10 | Static analysis, with Checkstyle-style design limits (complexity, function length, braces) |
+| | PMD 7 (JavaScript rules) | Static analysis, `backend/pmd/ruleset.xml` (Phase 3, section 5.3) |
 | | Jest 30 and Supertest 7 | Unit, integration and real-PostgreSQL tests (coverage >= 70 %, NFR-04) |
+| | `puppeteer-core` 25 (with Chrome) | System tests: a real browser goes through the student journey (`npm run test:system`) |
 | | Artillery 2 | Load test (NFR-01) |
 | | OWASP ZAP | Security baseline scan of the live site (NFR-02) |
 | | `npm audit` | Vulnerable dependencies, checked in CI |
-| **CI/CD** | GitHub Actions | Lint, tests and audit on every Pull Request; backup API keep-alive ping |
+| **CI/CD** | GitHub Actions | Lint, tests, audit and system tests on every Pull Request; backup API keep-alive ping |
 | **Hosting** (ADR 7, all free plans) | Vercel | Static frontend and the `/api` proxy |
 | | Render | Node.js API (Oregon) |
 | | Supabase | PostgreSQL database (Oregon); its `pg_cron` and `pg_net` extensions keep the API awake |
@@ -63,7 +65,8 @@ The administrator account is not published here: ask the team for it. Team membe
 backend/    REST API (Express, layered: routes -> controllers -> services -> repositories)
 frontend/   Static site (HTML, CSS, JS modules). All API calls go through js/api.js
 docs/       phase1/ (Phase 1 PDFs), phase2/ (Phase 2 document and PDF),
-            modules/ (P4 and P5 notes), build/ (Markdown-to-PDF tool)
+            phase3/ (Phase 3 document, PDF and screenshots),
+            modules/ (P4 and P5 notes), build/ (Markdown-to-PDF and screenshot tools)
 .github/    GitHub Actions: CI on every Pull Request and a backup API keep-alive ping
 render.yaml Render Blueprint for the API (the database is on Supabase)
 ```
@@ -204,10 +207,11 @@ New tables or columns go in a new numbered file in `backend/src/database/migrati
 | `npm run db:seed` | Empties the tables and loads the test data (`src/database/seeds.sql`) |
 | `npm run db:create-admin` | Creates an administrator from `ADMIN_EMAIL` and `ADMIN_PASSWORD` |
 | `npm run db:reset-password` | Sets a new password for `RESET_EMAIL` from `RESET_PASSWORD` and unlocks the account |
-| `npm run lint` | Runs ESLint |
+| `npm run lint` | Runs ESLint, including the design limits (complexity, length, braces, no `console`) |
 | `npm test` | Runs the Jest suite. Unit tests mock the database; the P4 and P5 integration tests use the local database, which must be migrated and seeded |
 | `npm run test:coverage` | Tests + coverage report (CI requires >= 70 % lines, NFR-04) |
 | `npm run test:db` | Tests against a real PostgreSQL. Set `TEST_DATABASE_URL` to a separate database: **these tests erase it** |
+| `npm run test:system` | System tests in Chrome (register, sign in, search, book, cancel). Needs `TEST_DATABASE_URL` (erased too), Chrome (or `CHROME_PATH`) and free ports 3000 and 5500; `SYSTEM_SCREENSHOTS=<folder>` saves a screenshot per step |
 | `npm run test:load` | Load test for NFR-01, with the API running (Artillery, 50 users, fails if p95 > 200 ms) |
 
 ## Deployment
@@ -240,6 +244,8 @@ cd docs/build
 npm install
 npm run pdf -- ../phase2/04-implementation-details.md   # writes ../phase2/04-implementation-details.pdf
 ```
+
+Images are referenced relative to the Markdown file (`img/...`) and embedded in the PDF. The Phase 3 screenshots of tool output were made with `node screenshot.js terminal "<title>" output.txt image.png`, which draws a saved terminal output as a terminal window.
 
 Requires Chrome or Edge installed (or set `CHROME_PATH`). The Phase 1 PDFs in `docs/phase1/` are the reference and are not edited; the changes made since then are listed in section 4.4 of the Phase 2 document.
 
