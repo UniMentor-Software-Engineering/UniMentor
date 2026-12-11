@@ -3,6 +3,7 @@
 // session type, cancellation reason and the dashboard / calendar listings.
 const db = require('../../src/config/db');
 const appointmentRepository = require('../../src/repositories/appointmentRepository');
+const availabilityRepository = require('../../src/repositories/availabilityRepository');
 const { randomUUID } = require('crypto');
 const { createTestTutor, removeTestTutor } = require('../helpers/testStudent');
 
@@ -109,7 +110,7 @@ describe('Dashboard and calendar listings', () => {
   it('shows the tutor every slot in the window, with the student of booked ones', async () => {
     const from = new Date(BASE - 3600 * 1000).toISOString();
     const to = new Date(BASE + 24 * 3600 * 1000).toISOString();
-    const slots = await appointmentRepository.findSlotsByTutorInRange(TUTOR_ID, from, to);
+    const slots = await availabilityRepository.findSlotsByTutorInRange(TUTOR_ID, from, to);
 
     expect(slots.length).toBeGreaterThanOrEqual(5);
     const booked = slots.filter((s) => s.status === 'BOOKED');

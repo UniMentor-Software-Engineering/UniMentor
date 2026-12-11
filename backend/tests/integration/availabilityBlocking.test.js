@@ -1,6 +1,7 @@
 
 const db = require('../../src/config/db');
 const appointmentRepository = require('../../src/repositories/appointmentRepository');
+const availabilityRepository = require('../../src/repositories/availabilityRepository');
 const { randomUUID } = require('crypto');
 
 const TUTOR_ID = 'b0000000-0000-0000-0000-000000000001';
@@ -53,7 +54,7 @@ describe('Availability Blocking Integration Tests (CU-05)', () => {
   it('should block an available slot owned by the tutor', async () => {
     const slotId = await createTestSlot();
 
-    const result = await appointmentRepository.blockAvailabilitySlot(
+    const result = await availabilityRepository.blockAvailabilitySlot(
       slotId,
       TUTOR_ID
     );
@@ -73,7 +74,7 @@ describe('Availability Blocking Integration Tests (CU-05)', () => {
     const slotId = await createTestSlot();
 
     await expect(
-      appointmentRepository.blockAvailabilitySlot(slotId, OTHER_TUTOR_ID)
+      availabilityRepository.blockAvailabilitySlot(slotId, OTHER_TUTOR_ID)
     ).rejects.toMatchObject({
       statusCode: 403,
       code: 'FORBIDDEN'
@@ -100,7 +101,7 @@ describe('Availability Blocking Integration Tests (CU-05)', () => {
     expect(appointment.status).toBe('CONFIRMED');
 
     await expect(
-      appointmentRepository.blockAvailabilitySlot(slotId, TUTOR_ID)
+      availabilityRepository.blockAvailabilitySlot(slotId, TUTOR_ID)
     ).rejects.toMatchObject({
       statusCode: 409,
       code: 'SLOT_ALREADY_BOOKED'
@@ -118,10 +119,10 @@ describe('Availability Blocking Integration Tests (CU-05)', () => {
   it('should reject blocking an already blocked slot', async () => {
     const slotId = await createTestSlot();
 
-    await appointmentRepository.blockAvailabilitySlot(slotId, TUTOR_ID);
+    await availabilityRepository.blockAvailabilitySlot(slotId, TUTOR_ID);
 
     await expect(
-      appointmentRepository.blockAvailabilitySlot(slotId, TUTOR_ID)
+      availabilityRepository.blockAvailabilitySlot(slotId, TUTOR_ID)
     ).rejects.toMatchObject({
       statusCode: 409,
       code: 'INVALID_SLOT_STATUS'
@@ -134,7 +135,7 @@ it('should prevent booking and blocking the same slot simultaneously', async () 
   // Start booking and blocking operations concurrently
   const results = await Promise.allSettled([
     appointmentRepository.createBooking(slotId, STUDENT_ID),
-    appointmentRepository.blockAvailabilitySlot(slotId, TUTOR_ID)
+    availabilityRepository.blockAvailabilitySlot(slotId, TUTOR_ID)
   ]);
 
   // Exactly one operation must succeed

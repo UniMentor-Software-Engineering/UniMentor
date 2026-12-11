@@ -16,7 +16,7 @@ const { randomUUID } = require('crypto');
 const STUDENT_ID = randomUUID();
 const TUTOR_ID = randomUUID();
 const OTHER_STUDENT_ID = randomUUID();
-const silentLogger = { log: () => {}, error: () => {} };
+const silentLogger = { info: () => {}, error: () => {} };
 
 // Creates a slot + appointment that starts `hoursFromNow` hours from now (can be negative).
 async function createAppointment(hoursFromNow, { status = 'CONFIRMED', reminderSent = false } = {}) {

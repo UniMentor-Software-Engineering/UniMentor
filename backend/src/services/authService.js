@@ -6,15 +6,15 @@ const userRepository = require('../repositories/userRepository');
 const auditLogRepository = require('../repositories/auditLogRepository');
 const AppError = require('../utils/AppError');
 const notifications = require('../notifications');
+const { MAX_FAILED_LOGINS, LOCK_MINUTES, PASSWORD_MIN_LENGTH, MS_PER_HOUR } = require('../config/businessRules');
 
 // NFR-02: bcrypt with a work factor of at least 10.
 const BCRYPT_COST = 12;
-// CU-02 business rule: 5 consecutive failures lock the account for 15 minutes.
-const MAX_FAILED_ATTEMPTS = 5;
-const LOCK_MINUTES = 15;
+// CU-02 business rule (config/businessRules.js): 5 consecutive failures lock the account for 15 minutes.
+const MAX_FAILED_ATTEMPTS = MAX_FAILED_LOGINS;
 // The cookie lives exactly as long as the JWT inside it.
 const SESSION_HOURS = 2;
-const SESSION_MAX_AGE_MS = SESSION_HOURS * 60 * 60 * 1000;
+const SESSION_MAX_AGE_MS = SESSION_HOURS * MS_PER_HOUR;
 
 const SELF_REGISTER_ROLES = ['STUDENT', 'TUTOR'];
 const MAX_NAME_LENGTH = 100; // first_name and last_name are VARCHAR(100)
@@ -35,12 +35,22 @@ function normalizeEmail(email) {
 }
 
 // CU-01, A2: the response lists every requirement the password misses.
+const MIN_LENGTH_PROBLEM = `at least ${PASSWORD_MIN_LENGTH} characters`;
+
 function passwordProblems(password) {
-  if (typeof password !== 'string') return ['at least 8 characters', 'a letter', 'a digit'];
+  if (typeof password !== 'string') {
+    return [MIN_LENGTH_PROBLEM, 'a letter', 'a digit'];
+  }
   const problems = [];
-  if (password.length < 8) problems.push('at least 8 characters');
-  if (!/[A-Za-z]/.test(password)) problems.push('a letter');
-  if (!/\d/.test(password)) problems.push('a digit');
+  if (password.length < PASSWORD_MIN_LENGTH) {
+    problems.push(MIN_LENGTH_PROBLEM);
+  }
+  if (!/[A-Za-z]/.test(password)) {
+    problems.push('a letter');
+  }
+  if (!/\d/.test(password)) {
+    problems.push('a digit');
+  }
   return problems;
 }
 
@@ -52,23 +62,23 @@ function requireName(value, label, code) {
   return name;
 }
 
-async function register({ firstName, lastName, email, password, role } = {}) {
-  // Step 4: payload formats and field integrity.
-  const cleanFirstName = requireName(firstName, 'First name', 'INVALID_FIRST_NAME');
-  const cleanLastName = requireName(lastName, 'Last name', 'INVALID_LAST_NAME');
-
+// CU-01 precondition 2: a well-formed address on an authorized university domain.
+function requireUniversityEmail(email) {
   const cleanEmail = normalizeEmail(email);
   // The length goes first: this regex takes quadratic time, so running it on a text of
   // up to 100 kB (the body limit) would block the whole API for several seconds.
   if (cleanEmail.length > MAX_EMAIL_LENGTH || !EMAIL_REGEX.test(cleanEmail)) {
     throw new AppError(400, 'Enter a valid email address.', 'INVALID_EMAIL');
   }
-  // Precondition 2: an authorized university domain.
   const domain = cleanEmail.split('@')[1];
   if (!config.allowedEmailDomains.includes(domain)) {
     throw new AppError(400, 'Use your university email address.', 'INVALID_EMAIL');
   }
+  return cleanEmail;
+}
 
+// CU-01 A2: rejects a weak password, naming every requirement it misses.
+function requireStrongPassword(password) {
   const problems = passwordProblems(password);
   if (problems.length > 0) {
     const list = problems.length > 1
@@ -79,30 +89,45 @@ async function register({ firstName, lastName, email, password, role } = {}) {
   if (password.length > MAX_PASSWORD_LENGTH) {
     throw new AppError(400, `Password must not exceed ${MAX_PASSWORD_LENGTH} characters.`, 'WEAK_PASSWORD');
   }
+}
 
-  // Nobody can register as ADMIN: admin accounts are created by the university.
+// Nobody can register as ADMIN: admin accounts are created by the university.
+function requireSelfRegisterRole(role) {
   if (!SELF_REGISTER_ROLES.includes(role)) {
     throw new AppError(400, 'Role must be STUDENT or TUTOR.', 'INVALID_ROLE');
   }
+}
 
-  // Step 6: bcrypt hash. Steps 5 and 7: the UNIQUE constraint on email detects
-  // duplicates atomically, even when two registrations with the same email arrive at once.
-  const passwordHash = await bcrypt.hash(password, BCRYPT_COST);
-  let user;
+// Steps 5 and 7: the UNIQUE constraint on email detects duplicates atomically, even when
+// two registrations with the same email arrive at once (CU-01 A1).
+async function createUser(data) {
   try {
-    user = await userRepository.create({
-      firstName: cleanFirstName,
-      lastName: cleanLastName,
-      email: cleanEmail,
-      passwordHash,
-      role,
-    });
+    return await userRepository.create(data);
   } catch (err) {
     if (err.code === '23505') {
       throw new AppError(409, 'This email address is already in use.', 'EMAIL_IN_USE');
     }
     throw err;
   }
+}
+
+async function register({ firstName, lastName, email, password, role } = {}) {
+  // Step 4: payload formats and field integrity.
+  const cleanFirstName = requireName(firstName, 'First name', 'INVALID_FIRST_NAME');
+  const cleanLastName = requireName(lastName, 'Last name', 'INVALID_LAST_NAME');
+  const cleanEmail = requireUniversityEmail(email);
+  requireStrongPassword(password);
+  requireSelfRegisterRole(role);
+
+  // Step 6: bcrypt hash.
+  const passwordHash = await bcrypt.hash(password, BCRYPT_COST);
+  const user = await createUser({
+    firstName: cleanFirstName,
+    lastName: cleanLastName,
+    email: cleanEmail,
+    passwordHash,
+    role,
+  });
 
   await auditLogRepository.insert({
     actorId: user.id,
@@ -121,6 +146,20 @@ async function register({ firstName, lastName, email, password, role } = {}) {
   }));
 
   return user;
+}
+
+// CU-02 business rule: counts the failure and, on the 5th in a row, locks the account
+// and writes the lock to the audit log (CU-14).
+async function recordFailedLogin(userId) {
+  const nowLocked = await userRepository.registerFailedLogin(userId, MAX_FAILED_ATTEMPTS, LOCK_MINUTES);
+  if (nowLocked) {
+    await auditLogRepository.insert({
+      action: 'ACCOUNT_LOCKED',
+      targetType: 'USER',
+      targetId: userId,
+      details: { attempts: MAX_FAILED_ATTEMPTS, minutes: LOCK_MINUTES },
+    });
+  }
 }
 
 async function login({ email, password } = {}) {
@@ -144,15 +183,7 @@ async function login({ email, password } = {}) {
 
   const passwordOk = await bcrypt.compare(password, user.password_hash);
   if (!passwordOk) {
-    const nowLocked = await userRepository.registerFailedLogin(user.id, MAX_FAILED_ATTEMPTS, LOCK_MINUTES);
-    if (nowLocked) {
-      await auditLogRepository.insert({
-        action: 'ACCOUNT_LOCKED',
-        targetType: 'USER',
-        targetId: user.id,
-        details: { attempts: MAX_FAILED_ATTEMPTS, minutes: LOCK_MINUTES },
-      });
-    }
+    await recordFailedLogin(user.id);
     throw new AppError(401, INVALID_CREDENTIALS, 'INVALID_CREDENTIALS');
   }
 

@@ -4,6 +4,7 @@
 // that spans several repositories (withTransaction).
 const { Pool } = require('pg');
 const config = require('./env');
+const logger = require('../utils/logger');
 
 const pool = new Pool({
   connectionString: config.databaseUrl,
@@ -16,7 +17,7 @@ const pool = new Pool({
 // An idle client can lose its connection (e.g. the database restarts).
 // Log it instead of letting the error crash the process.
 pool.on('error', (err) => {
-  console.error('Unexpected PostgreSQL pool error:', err.message);
+  logger.error('Unexpected PostgreSQL pool error:', err.message);
 });
 
 /**

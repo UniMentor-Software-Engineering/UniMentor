@@ -8,9 +8,10 @@
 //  - Reminders (CU-10) are awaited by the scheduler, which marks reminder_sent only when
 //    both messages were accepted; a failure leaves the appointment for the next cycle.
 const templates = require('./templates');
+const defaultLogger = require('../utils/logger');
 
 class NotificationService {
-  constructor(provider, { logger = console } = {}) {
+  constructor(provider, { logger = defaultLogger } = {}) {
     this.provider = provider;
     this.logger = logger;
   }

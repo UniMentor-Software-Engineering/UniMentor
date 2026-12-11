@@ -2,6 +2,7 @@
 // Every message has a plain-text and an HTML version. Values that come from users
 // (names, inquiry, reason, meeting link) are escaped in the HTML (NFR-02).
 const config = require('../config/env');
+const { LATE_CANCELLATION_HOURS } = require('../config/businessRules');
 
 const SESSION_TYPE_LABELS = {
   QUICK_CHECK: 'Quick Check',
@@ -66,7 +67,9 @@ function render({ subject, greeting, intro, lines = [], footer }) {
   ].join('\n');
 
   const htmlLines = lines.map((line) => {
-    if (!Array.isArray(line)) return `<p>${escapeHtml(line)}</p>`;
+    if (!Array.isArray(line)) {
+      return `<p>${escapeHtml(line)}</p>`;
+    }
     const [label, value, href] = line;
     const shown = href
       ? `<a href="${escapeHtml(href)}">${escapeHtml(value)}</a>`
@@ -94,9 +97,24 @@ function sessionLines(appointment, other, otherRole) {
     ['Session type', SESSION_TYPE_LABELS[appointment.session_type] || appointment.session_type],
   ];
   const meeting = safeMeetingUrl(appointment.meeting_url);
-  if (meeting) lines.push(['Meeting link', meeting, meeting]);
-  if (appointment.student_inquiry) lines.push(['Student inquiry', appointment.student_inquiry]);
+  if (meeting) {
+    lines.push(['Meeting link', meeting, meeting]);
+  }
+  if (appointment.student_inquiry) {
+    lines.push(['Student inquiry', appointment.student_inquiry]);
+  }
   return lines;
+}
+
+// The recipient (me) and the other participant of a session, seen from recipientRole.
+function participants(appointment, recipientRole) {
+  const isStudent = recipientRole === 'STUDENT';
+  return {
+    isStudent,
+    me: isStudent ? appointment.student : appointment.tutor,
+    other: isStudent ? appointment.tutor : appointment.student,
+    otherRole: isStudent ? 'Tutor' : 'Student',
+  };
 }
 
 // CU-01, step 8
@@ -112,57 +130,57 @@ function welcome(user) {
 
 // CU-08, step 8: one message per participant
 function bookingConfirmation(appointment, recipientRole) {
-  const isStudent = recipientRole === 'STUDENT';
-  const me = isStudent ? appointment.student : appointment.tutor;
-  const other = isStudent ? appointment.tutor : appointment.student;
+  const { isStudent, me, other, otherRole } = participants(appointment, recipientRole);
   return render({
     subject: `Session confirmed: ${formatSession(appointment.start_time, appointment.end_time)}`,
     greeting: `Hello ${me.first_name},`,
     intro: isStudent
       ? 'Your tutoring session is booked.'
       : 'A student has booked one of your sessions.',
-    lines: sessionLines(appointment, other, isStudent ? 'Tutor' : 'Student'),
-    footer: 'Cancellations less than 4 hours before the session are recorded as late cancellations.',
+    lines: sessionLines(appointment, other, otherRole),
+    footer: `Cancellations less than ${LATE_CANCELLATION_HOURS} hours before the session are recorded as late cancellations.`,
   });
+}
+
+// Who cancelled, in the recipient's words.
+function cancellationIntro({ byAdmin, cancelledByMe, other }) {
+  if (byAdmin) {
+    return 'This session was cancelled by the university administration.';
+  }
+  return cancelledByMe ? 'You cancelled this session.' : `${fullName(other)} cancelled this session.`;
 }
 
 // CU-09, step 6 and CU-13: the reason is shown only when the person who cancelled gave one
 function cancellationNotice(appointment, recipientRole, { byAdmin = false } = {}) {
-  const isStudent = recipientRole === 'STUDENT';
-  const me = isStudent ? appointment.student : appointment.tutor;
-  const other = isStudent ? appointment.tutor : appointment.student;
+  const { isStudent, me, other, otherRole } = participants(appointment, recipientRole);
+  const cancelledByMe = appointment.cancelled_by === me.id;
   const lines = [
     ['When', formatSession(appointment.start_time, appointment.end_time)],
-    [isStudent ? 'Tutor' : 'Student', fullName(other)],
+    [otherRole, fullName(other)],
   ];
-  if (appointment.cancellation_reason && !byAdmin) lines.push(['Reason', appointment.cancellation_reason]);
-
-  let intro;
-  if (byAdmin) intro = 'This session was cancelled by the university administration.';
-  else if (appointment.cancelled_by === me.id) intro = 'You cancelled this session.';
-  else intro = `${fullName(other)} cancelled this session.`;
+  if (appointment.cancellation_reason && !byAdmin) {
+    lines.push(['Reason', appointment.cancellation_reason]);
+  }
+  // A student whose tutor cancelled is pointed to the search page to book again.
+  const suggestRebooking = isStudent && !byAdmin && !cancelledByMe;
 
   return render({
     subject: `Session cancelled: ${formatSession(appointment.start_time, appointment.end_time)}`,
     greeting: `Hello ${me.first_name},`,
-    intro,
+    intro: cancellationIntro({ byAdmin, cancelledByMe, other }),
     lines,
-    footer: isStudent && !byAdmin && appointment.cancelled_by !== me.id
-      ? 'You can book another session from the tutor search page.'
-      : undefined,
+    footer: suggestRebooking ? 'You can book another session from the tutor search page.' : undefined,
   });
 }
 
 // CU-10
 function reminder(appointment, recipientRole) {
-  const isStudent = recipientRole === 'STUDENT';
-  const me = isStudent ? appointment.student : appointment.tutor;
-  const other = isStudent ? appointment.tutor : appointment.student;
+  const { me, other, otherRole } = participants(appointment, recipientRole);
   return render({
     subject: `Reminder: tutoring session ${formatSession(appointment.start_time, appointment.end_time)}`,
     greeting: `Hello ${me.first_name},`,
     intro: 'This is a reminder of your upcoming tutoring session.',
-    lines: sessionLines(appointment, other, isStudent ? 'Tutor' : 'Student'),
+    lines: sessionLines(appointment, other, otherRole),
   });
 }
 

@@ -13,7 +13,9 @@ class BrevoProvider {
    * @param {{ apiKey: string, from: string, fetchImpl?: typeof fetch }} options
    */
   constructor({ apiKey, from, fetchImpl = fetch }) {
-    if (!apiKey) throw new Error('BrevoProvider needs an API key');
+    if (!apiKey) {
+      throw new Error('BrevoProvider needs an API key');
+    }
     this.apiKey = apiKey;
     this.from = parseAddress(from);
     this.fetch = fetchImpl;

@@ -4,6 +4,7 @@
 //  - SENDGRID_API_KEY set  -> SendGridProvider (real email, ADR 6's original choice)
 //  - otherwise             -> ConsoleProvider (logs the message; silent under Jest)
 const config = require('../config/env');
+const logger = require('../utils/logger');
 const NotificationService = require('./NotificationService');
 const BrevoProvider = require('./providers/BrevoProvider');
 const SendGridProvider = require('./providers/SendGridProvider');
@@ -17,7 +18,7 @@ function createProvider() {
     return new SendGridProvider({ apiKey: config.email.sendgridApiKey, from: config.email.from });
   }
   if (config.isProduction) {
-    console.warn('[notifications] Neither BREVO_API_KEY nor SENDGRID_API_KEY is set: emails are only written to the log.');
+    logger.warn('[notifications] Neither BREVO_API_KEY nor SENDGRID_API_KEY is set: emails are only written to the log.');
   }
   return new ConsoleProvider({ silent: config.nodeEnv === 'test' });
 }

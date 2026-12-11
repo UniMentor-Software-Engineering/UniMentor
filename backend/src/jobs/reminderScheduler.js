@@ -14,6 +14,7 @@
 // The dashboard completes finished sessions on its own, but reminders need the process awake.
 const appointmentRepository = require('../repositories/appointmentRepository');
 const notifications = require('../notifications');
+const defaultLogger = require('../utils/logger');
 
 const INTERVAL_MS = 10 * 60 * 1000;
 
@@ -24,7 +25,7 @@ const INTERVAL_MS = 10 * 60 * 1000;
 async function runReminderCycle({
   repository = appointmentRepository,
   notifier = notifications,
-  logger = console,
+  logger = defaultLogger,
 } = {}) {
   const completed = await repository.completeFinishedAppointments();
   const pending = await repository.findPendingReminders();
@@ -34,7 +35,11 @@ async function runReminderCycle({
   // One by one: a slow or failing message must not stop the others.
   for (const appointment of pending) {
     try {
+      // Sequential on purpose: it keeps the provider's rate limit (Brevo: 300 a day) and marks
+      // each reminder right after it was accepted. A cycle holds few appointments.
+      // eslint-disable-next-line no-await-in-loop -- sequential by design
       await notifier.sendReminder(appointment);
+      // eslint-disable-next-line no-await-in-loop -- sequential by design
       await repository.markReminderSent(appointment.id);
       sent += 1;
     } catch (err) {
@@ -44,7 +49,7 @@ async function runReminderCycle({
   }
 
   if (completed || sent || failed) {
-    logger.log(`[reminders] completed=${completed} sent=${sent} failed=${failed}`);
+    logger.info(`[reminders] completed=${completed} sent=${sent} failed=${failed}`);
   }
   return { completed, sent, failed };
 }
@@ -52,12 +57,14 @@ async function runReminderCycle({
 /**
  * Starts the periodic job. Returns a stop() function (used on shutdown).
  */
-function startReminderScheduler({ intervalMs = INTERVAL_MS, logger = console } = {}) {
+function startReminderScheduler({ intervalMs = INTERVAL_MS, logger = defaultLogger } = {}) {
   let running = false;
 
   async function tick() {
     // Never run two cycles at once (a cycle can be slower than the period if the provider hangs).
-    if (running) return;
+    if (running) {
+      return;
+    }
     running = true;
     try {
       await runReminderCycle({ logger });
@@ -73,7 +80,7 @@ function startReminderScheduler({ intervalMs = INTERVAL_MS, logger = console } =
   // First cycle shortly after start-up, so a restart does not delay pending reminders.
   const first = setTimeout(tick, 5000);
   first.unref();
-  logger.log(`[reminders] scheduler started (every ${Math.round(intervalMs / 60000)} min)`);
+  logger.info(`[reminders] scheduler started (every ${Math.round(intervalMs / 60000)} min)`);
 
   return function stop() {
     clearInterval(timer);

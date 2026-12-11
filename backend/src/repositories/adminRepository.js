@@ -21,7 +21,9 @@ async function cancelFutureAppointments(client, userId, adminId) {
 // suspended user was the student, UNAVAILABLE when it was the tutor
 // (the schema's slot_status ENUM uses UNAVAILABLE for Phase 1's "BLOCKED").
 async function releaseSlots(client, slotIds, suspendedUserId) {
-  if (slotIds.length === 0) return;
+  if (slotIds.length === 0) {
+    return;
+  }
   await client.query(
     `UPDATE availability_slots
         SET status = CASE WHEN tutor_id = $2 THEN 'UNAVAILABLE'::slot_status

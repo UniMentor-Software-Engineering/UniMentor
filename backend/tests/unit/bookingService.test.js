@@ -2,8 +2,10 @@
 // cancellation reason (CU-09 step 3) and the dashboard / calendar listings.
 const bookingService = require('../../src/services/bookingService');
 const appointmentRepository = require('../../src/repositories/appointmentRepository');
+const availabilityRepository = require('../../src/repositories/availabilityRepository');
 
 jest.mock('../../src/repositories/appointmentRepository');
+jest.mock('../../src/repositories/availabilityRepository');
 
 const STUDENT_ID = 'c0000000-0000-0000-0000-000000000001';
 const TUTOR_ID = 'b0000000-0000-0000-0000-000000000001';
@@ -14,7 +16,7 @@ afterEach(() => jest.clearAllMocks());
 
 describe('createBooking (CU-08)', () => {
   beforeEach(() => {
-    appointmentRepository.findSlotById.mockResolvedValue({ id: SLOT_ID, status: 'AVAILABLE' });
+    availabilityRepository.findSlotById.mockResolvedValue({ id: SLOT_ID, status: 'AVAILABLE' });
     appointmentRepository.createBooking.mockResolvedValue({ id: APPOINTMENT_ID });
   });
 
@@ -43,7 +45,7 @@ describe('createBooking (CU-08)', () => {
   });
 
   it('uses the CU-08 A1 message when the slot is already booked', async () => {
-    appointmentRepository.findSlotById.mockResolvedValue({ id: SLOT_ID, status: 'BOOKED' });
+    availabilityRepository.findSlotById.mockResolvedValue({ id: SLOT_ID, status: 'BOOKED' });
     await expect(bookingService.createBooking(STUDENT_ID, SLOT_ID))
       .rejects.toMatchObject({
         statusCode: 409,
@@ -95,9 +97,9 @@ describe('listMyAppointments', () => {
 
 describe('listMySlots', () => {
   it('normalizes the window to ISO strings', async () => {
-    appointmentRepository.findSlotsByTutorInRange.mockResolvedValue([]);
+    availabilityRepository.findSlotsByTutorInRange.mockResolvedValue([]);
     await bookingService.listMySlots(TUTOR_ID, '2030-01-07T00:00:00Z', '2030-01-14T00:00:00Z');
-    expect(appointmentRepository.findSlotsByTutorInRange).toHaveBeenCalledWith(
+    expect(availabilityRepository.findSlotsByTutorInRange).toHaveBeenCalledWith(
       TUTOR_ID, '2030-01-07T00:00:00.000Z', '2030-01-14T00:00:00.000Z'
     );
   });
@@ -127,7 +129,7 @@ describe('P5 additions', () => {
   });
 
   it('sends the booking confirmation after the booking is stored (CU-08 step 8)', async () => {
-    appointmentRepository.findSlotById.mockResolvedValue({ id: SLOT_ID, status: 'AVAILABLE' });
+    availabilityRepository.findSlotById.mockResolvedValue({ id: SLOT_ID, status: 'AVAILABLE' });
     appointmentRepository.createBooking.mockResolvedValue({ id: APPOINTMENT_ID });
     appointmentRepository.findAppointmentDetails.mockResolvedValue([{ id: APPOINTMENT_ID }]);
     const spy = jest.spyOn(notifications, 'sendBookingConfirmation').mockResolvedValue();
@@ -141,7 +143,7 @@ describe('P5 additions', () => {
   });
 
   it('a failed confirmation email does not fail the booking', async () => {
-    appointmentRepository.findSlotById.mockResolvedValue({ id: SLOT_ID, status: 'AVAILABLE' });
+    availabilityRepository.findSlotById.mockResolvedValue({ id: SLOT_ID, status: 'AVAILABLE' });
     appointmentRepository.createBooking.mockResolvedValue({ id: APPOINTMENT_ID });
     appointmentRepository.findAppointmentDetails.mockResolvedValue([{ id: APPOINTMENT_ID }]);
     const spy = jest.spyOn(notifications, 'sendBookingConfirmation').mockRejectedValue(new Error('down'));

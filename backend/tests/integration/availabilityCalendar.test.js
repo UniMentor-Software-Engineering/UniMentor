@@ -1,7 +1,7 @@
 
 const { randomUUID } = require('crypto');
 const db = require('../../src/config/db');
-const appointmentRepository = require('../../src/repositories/appointmentRepository');
+const availabilityRepository = require('../../src/repositories/availabilityRepository');
 
 // Own tutor per file, see tests/helpers/testStudent.js
 const { createTestTutor, removeTestTutor } = require('../helpers/testStudent');
@@ -51,7 +51,7 @@ describe('Tutor Calendar Integration Tests (CU-07)', () => {
   it('should show slots starting more than 2 hours from now', async () => {
     const slotId = await createTestSlot(48, 'AVAILABLE');
 
-    const slots = await appointmentRepository.findAvailableSlotsByTutor(TUTOR_ID);
+    const slots = await availabilityRepository.findAvailableSlotsByTutor(TUTOR_ID);
 
     expect(slots.some(slot => slot.id === slotId)).toBe(true);
   });
@@ -59,7 +59,7 @@ describe('Tutor Calendar Integration Tests (CU-07)', () => {
   it('should hide slots starting within the next 2 hours', async () => {
     const slotId = await createTestSlot(1, 'AVAILABLE');
 
-    const slots = await appointmentRepository.findAvailableSlotsByTutor(TUTOR_ID);
+    const slots = await availabilityRepository.findAvailableSlotsByTutor(TUTOR_ID);
 
     expect(slots.some(slot => slot.id === slotId)).toBe(false);
   });
@@ -67,7 +67,7 @@ describe('Tutor Calendar Integration Tests (CU-07)', () => {
   it('should hide booked slots', async () => {
     const slotId = await createTestSlot(72, 'BOOKED');
 
-    const slots = await appointmentRepository.findAvailableSlotsByTutor(TUTOR_ID);
+    const slots = await availabilityRepository.findAvailableSlotsByTutor(TUTOR_ID);
 
     expect(slots.some(slot => slot.id === slotId)).toBe(false);
   });
@@ -75,13 +75,13 @@ describe('Tutor Calendar Integration Tests (CU-07)', () => {
   it('should hide blocked slots', async () => {
     const slotId = await createTestSlot(96, 'UNAVAILABLE');
 
-    const slots = await appointmentRepository.findAvailableSlotsByTutor(TUTOR_ID);
+    const slots = await availabilityRepository.findAvailableSlotsByTutor(TUTOR_ID);
 
     expect(slots.some(slot => slot.id === slotId)).toBe(false);
   });
 
   it('should return slots ordered by start time', async () => {
-    const slots = await appointmentRepository.findAvailableSlotsByTutor(TUTOR_ID);
+    const slots = await availabilityRepository.findAvailableSlotsByTutor(TUTOR_ID);
 
     const startTimes = slots.map(slot =>
       new Date(slot.start_time).getTime()
