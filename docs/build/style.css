@@ -198,3 +198,41 @@ figure.pair img {
 .compact td:first-child {
   white-space: nowrap;
 }
+
+/* Probability vs. impact matrix (Phase 4, section 6.2). */
+table.matrix {
+  table-layout: fixed;
+  break-inside: avoid;
+}
+
+table.matrix th {
+  text-align: center;
+}
+
+table.matrix th:first-child {
+  width: 19%;
+}
+
+table.matrix tbody tr td {
+  height: 38pt;
+  border: 1px solid #fff;
+  color: var(--text);
+  font-weight: 400;
+}
+
+table.matrix tbody tr td.low {
+  background: #dff0e3;
+}
+
+table.matrix tbody tr td.medium {
+  background: #fdf0cc;
+}
+
+table.matrix tbody tr td.high {
+  background: #f9d9d3;
+}
+
+/* Compact tables whose first column holds sentences, not IDs. */
+.compact.dense td:first-child {
+  white-space: normal;
+}
