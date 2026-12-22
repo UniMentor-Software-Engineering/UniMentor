@@ -66,6 +66,7 @@ backend/    REST API (Express, layered: routes -> controllers -> services -> rep
 frontend/   Static site (HTML, CSS, JS modules). All API calls go through js/api.js
 docs/       phase1/ (Phase 1 PDFs), phase2/ (Phase 2 document and PDF),
             phase3/ (Phase 3 document, PDF and screenshots),
+            phase4/ (Phase 4 document and PDF),
             modules/ (P4 and P5 notes), build/ (Markdown-to-PDF and screenshot tools)
 .github/    GitHub Actions: CI on every Pull Request and a backup API keep-alive ping
 render.yaml Render Blueprint for the API (the database is on Supabase)
